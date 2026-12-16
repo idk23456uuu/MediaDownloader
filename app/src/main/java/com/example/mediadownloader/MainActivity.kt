@@ -212,7 +212,14 @@ class MainActivity : AppCompatActivity() {
             mkdirs()
         }
 
-        val request = YoutubeDLRequest(url).apply {
+        // Tự động đổi các tên miền phụ (vi.xhamster.desi, xhamster42...) về tên miền gốc
+        val cleanUrl = url.replace(
+            Regex("https?://([a-z0-9-]+\\.)?xhamster[0-9]*\\.[a-z.]+"),
+            "https://xhamster.com"
+        )
+
+        val request = YoutubeDLRequest(cleanUrl).apply {
+            addOption("--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
             addOption("-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best")
             addOption("--merge-output-format", "mp4")
             addOption("-o", "${tempDir.absolutePath}/%(title).60s.%(ext)s")
