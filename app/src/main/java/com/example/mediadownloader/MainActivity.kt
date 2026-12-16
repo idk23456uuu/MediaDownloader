@@ -1,6 +1,7 @@
 package com.example.mediadownloader
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,6 +14,10 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.view.Gravity
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -35,11 +40,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var downloadBtn: Button
     private lateinit var updateEngineBtn: Button
+    private lateinit var loginXBtn: Button
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val httpClient = OkHttpClient()
     private var isEngineReady = false
+
+    private val cookiesFile: File
+        get() = File(filesDir, "cookies.txt")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -107,6 +116,11 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { startDownload() }
         }
 
+        loginXBtn = Button(this).apply {
+            text = if (cookiesFile.exists()) "Đăng nhập lại X (Đã có Cookie)" else "Đăng nhập X (Tải bài 18+)"
+            setOnClickListener { openXLoginDialog() }
+        }
+
         updateEngineBtn = Button(this).apply {
             text = "Cập nhật nhân yt-dlp mới nhất"
             setOnClickListener { updateYoutubeDL() }
@@ -126,11 +140,117 @@ class MainActivity : AppCompatActivity() {
         container.addView(formatLabel)
         container.addView(imageFormatSpinner)
         container.addView(downloadBtn)
+        container.addView(loginXBtn)
         container.addView(updateEngineBtn)
         container.addView(statusText)
 
         root.addView(container)
         setContentView(root)
+    }
+
+    private fun openXLoginDialog() {
+        val webView = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.userAgentString =
+                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+            webViewClient = WebViewClient()
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                1100
+            )
+            loadUrl("https://x.com/i/flow/login")
+        }
+
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(webView)
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Đăng nhập X để lấy Cookie")
+            .setView(wrapper)
+            .setPositiveButton("Lưu Cookie & Xong") { _, _ ->
+                saveXCookies()
+                webView.destroy()
+            }
+            .setNegativeButton("Đóng") { _, _ ->
+                webView.destroy()
+            }
+            .create()
+
+        dialog.show()
+        dialog.window?.clearFlags(
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+        )
+    }
+
+    private fun saveXCookies() {
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.flush()
+
+        val rawX = cookieManager.getCookie("https://x.com").orEmpty()
+        val rawTwitter = cookieManager.getCookie("https://twitter.com").orEmpty()
+        val combined = listOf(rawX, rawTwitter).filter { it.isNotBlank() }.joinToString("; ")
+
+        if (combined.isBlank()) {
+            updateStatus("Chưa lấy được Cookie. Hãy đăng nhập xong trang chủ X rồi mới bấm Lưu.")
+            return
+        }
+
+        val sb = StringBuilder("# Netscape HTTP Cookie File\n")
+        val seenKeys = mutableSetOf<String>()
+
+        for (part in combined.split(";")) {
+            val trimmed = part.trim()
+            val eqIdx = trimmed.indexOf('=')
+            if (eqIdx <= 0) continue
+            val name = trimmed.substring(0, eqIdx).trim()
+            val value = trimmed.substring(eqIdx + 1).trim()
+            if (seenKeys.add(name)) {
+                sb.append(".x.com\tTRUE\t/\tTRUE\t2147483647\t$name\t$value\n")
+                sb.append(".twitter.com\tTRUE\t/\tTRUE\t2147483647\t$name\t$value\n")
+            }
+        }
+
+        cookiesFile.writeText(sb.toString())
+        val hasAuth = seenKeys.contains("auth_token")
+        loginXBtn.text = "Đăng nhập lại X (Đã có Cookie)"
+        updateStatus(
+            if (hasAuth) "Đã lưu Cookie X thành công! Bạn có thể tải video ngay."
+            else "Đã lưu Cookie tạm (chưa thấy auth_token, nếu vẫn lỗi hãy đăng nhập lại)."
+        )
+    }
+
+    private fun normalizeUrl(rawUrl: String): String {
+        var url = rawUrl.trim()
+
+        // Chuẩn hóa tên miền phụ xhamster
+        url = url.replace(
+            Regex("https?://([a-z0-9-]+\\.)?xhamster[0-9]*\\.[a-z.]+"),
+            "https://xhamster.com"
+        )
+
+        // Làm sạch link X/Twitter: bỏ /video/1 và các tham số ?a=...&s=19
+        val xMatch = Regex("https?://(www\\.)?(x|twitter)\\.com/([^/]+)/status/(\\d+)").find(url)
+        if (xMatch != null) {
+            val user = xMatch.groupValues[3]
+            val tweetId = xMatch.groupValues[4]
+            url = "https://x.com/$user/status/$tweetId"
+        }
+
+        return url
+    }
+
+    private fun applyCommonOptions(request: YoutubeDLRequest) {
+        request.addOption(
+            "--user-agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        )
+        if (cookiesFile.exists() && cookiesFile.length() > 0L) {
+            request.addOption("--cookies", cookiesFile.absolutePath)
+        }
     }
 
     private fun handleIncomingShare(intent: Intent?) {
@@ -149,7 +269,7 @@ class MainActivity : AppCompatActivity() {
                 YoutubeDL.getInstance().init(this)
                 FFmpeg.getInstance().init(this)
                 isEngineReady = true
-                updateStatus("Sẵn sàng! Hỗ trợ YouTube, TikTok, FB, IG, X, Reddit, Pinterest...")
+                updateStatus("Sẵn sàng! Nếu tải bài 18+ trên X, hãy bấm Đăng nhập X trước.")
             } catch (e: Exception) {
                 updateStatus("Lỗi khởi tạo: ${e.message}")
             }
@@ -176,8 +296,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startDownload() {
-        val url = urlInput.text.toString().trim()
-        if (url.isEmpty()) {
+        val rawUrl = urlInput.text.toString().trim()
+        if (rawUrl.isEmpty()) {
             updateStatus("Vui lòng dán đường dẫn trước khi tải.")
             return
         }
@@ -186,6 +306,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val cleanUrl = normalizeUrl(rawUrl)
         val modeIndex = modeSpinner.selectedItemPosition
         val selectedImgExt = imageFormatSpinner.selectedItem.toString()
 
@@ -193,9 +314,9 @@ class MainActivity : AppCompatActivity() {
         executor.execute {
             try {
                 when (modeIndex) {
-                    0 -> downloadVideo(url)
-                    1 -> downloadCustomImage(url, selectedImgExt)
-                    2 -> downloadOrCreateGif(url)
+                    0 -> downloadVideo(cleanUrl)
+                    1 -> downloadCustomImage(cleanUrl, selectedImgExt)
+                    2 -> downloadOrCreateGif(cleanUrl)
                 }
             } catch (e: Exception) {
                 updateStatus("Lỗi tải xuống: ${e.message}")
@@ -212,14 +333,8 @@ class MainActivity : AppCompatActivity() {
             mkdirs()
         }
 
-        // Tự động đổi các tên miền phụ (vi.xhamster.desi, xhamster42...) về tên miền gốc
-        val cleanUrl = url.replace(
-            Regex("https?://([a-z0-9-]+\\.)?xhamster[0-9]*\\.[a-z.]+"),
-            "https://xhamster.com"
-        )
-
-        val request = YoutubeDLRequest(cleanUrl).apply {
-            addOption("--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+        val request = YoutubeDLRequest(url).apply {
+            applyCommonOptions(this)
             addOption("-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best")
             addOption("--merge-output-format", "mp4")
             addOption("-o", "${tempDir.absolutePath}/%(title).60s.%(ext)s")
@@ -244,10 +359,10 @@ class MainActivity : AppCompatActivity() {
         var bytes = fetchBytes(url)
         var bitmap = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
 
-        // Nếu link là bài viết mạng xã hội chứ không phải link ảnh trực tiếp, lấy ảnh gốc/thumbnail qua yt-dlp
         if (bitmap == null) {
             updateStatus("Đang trích xuất ảnh gốc từ bài đăng...")
-            val info = YoutubeDL.getInstance().getInfo(url)
+            val infoReq = YoutubeDLRequest(url).apply { applyCommonOptions(this) }
+            val info = YoutubeDL.getInstance().getInfo(infoReq)
             val thumbUrl = info.thumbnail
                 ?: throw IllegalStateException("Không tìm thấy ảnh trong đường dẫn này.")
             bytes = fetchBytes(thumbUrl)
@@ -295,6 +410,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val request = YoutubeDLRequest(url).apply {
+            applyCommonOptions(this)
             addOption("-f", "best[ext=mp4]/best")
             addOption("-o", "${tempDir.absolutePath}/source.%(ext)s")
         }
@@ -327,7 +443,7 @@ class MainActivity : AppCompatActivity() {
         if (exitCode != 0 || !outputGif.exists() || outputGif.length() == 0L) {
             throw IllegalStateException("Chuyển đổi GIF thất bại (mã $exitCode): ${logOutput.takeLast(150)}")
         }
-        
+
         saveToPublicPictures(outputGif, "image/gif", outputGif.name)
         tempDir.deleteRecursively()
         updateStatus("Đã tạo và lưu ${outputGif.name} vào Pictures/MediaDownloader!")
@@ -457,6 +573,7 @@ class MainActivity : AppCompatActivity() {
         mainHandler.post {
             downloadBtn.isEnabled = !busy
             updateEngineBtn.isEnabled = !busy
+            loginXBtn.isEnabled = !busy
         }
     }
 }
