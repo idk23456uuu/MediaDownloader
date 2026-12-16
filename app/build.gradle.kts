@@ -47,6 +47,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     // Nhân trích xuất video đa nền tảng + FFmpeg xử lý GIF
-    implementation("io.github.junkfood02.youtubedl-android:library:0.15.0")
-    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.15.0")
+    implementation("io.github.junkfood02.youtubedl-android:library:0.17.2")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.17.2")
 }
