@@ -299,13 +299,28 @@ class MainActivity : AppCompatActivity() {
         val outputGif = File(tempDir, "converted_${System.currentTimeMillis()}.gif")
         updateStatus("Đang render ảnh động GIF bằng FFmpeg...")
 
-        val cmd = "-y -i \"${sourceVideo.absolutePath}\" -vf \"fps=15,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse\" \"${outputGif.absolutePath}\""
-        FFmpeg.getInstance().execute(cmd)
+        val ffmpegDir = File(noBackupFilesDir, "youtubedl-android/packages/ffmpeg")
+        val ffmpegBin = File(ffmpegDir, "usr/bin/ffmpeg")
+        val ffmpegLib = File(ffmpegDir, "usr/lib")
 
-        if (!outputGif.exists() || outputGif.length() == 0L) {
-            throw IllegalStateException("Chuyển đổi GIF thất bại.")
+        val pb = ProcessBuilder(
+            ffmpegBin.absolutePath,
+            "-y",
+            "-i", sourceVideo.absolutePath,
+            "-vf", "fps=15,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
+            outputGif.absolutePath
+        )
+        pb.environment()["LD_LIBRARY_PATH"] = ffmpegLib.absolutePath
+        pb.redirectErrorStream(true)
+
+        val process = pb.start()
+        val logOutput = process.inputStream.bufferedReader().readText()
+        val exitCode = process.waitFor()
+
+        if (exitCode != 0 || !outputGif.exists() || outputGif.length() == 0L) {
+            throw IllegalStateException("Chuyển đổi GIF thất bại (mã $exitCode): ${logOutput.takeLast(150)}")
         }
-
+        
         saveToPublicPictures(outputGif, "image/gif", outputGif.name)
         tempDir.deleteRecursively()
         updateStatus("Đã tạo và lưu ${outputGif.name} vào Pictures/MediaDownloader!")
