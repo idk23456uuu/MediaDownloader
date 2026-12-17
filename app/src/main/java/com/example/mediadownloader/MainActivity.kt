@@ -27,11 +27,11 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
-import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
@@ -118,7 +118,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         loginXBtn = Button(this).apply {
-            text = if (cookiesFile.exists()) "Đăng nhập lại X (Đã có Cookie)" else "Đăng nhập X (Tải bài 18+)"
+            text = if (cookiesFile.exists()) "Đăng nhập lại X (Đã có Cookie)" else "Đăng nhập X (Dự phòng bài khóa)"
             setOnClickListener { openXLoginDialog() }
         }
 
@@ -234,10 +234,10 @@ class MainActivity : AppCompatActivity() {
         )
 
         // Làm sạch link X/Twitter: bỏ /video/1 và các tham số ?a=...&s=19
-        val xMatch = Regex("https?://(www\\.)?(x|twitter)\\.com/([^/]+)/status/(\\d+)").find(url)
+        val xMatch = Regex("https?://(?:www\\.|mobile\\.)?(?:x|twitter)\\.com/([^/]+)/status/(\\d+)").find(url)
         if (xMatch != null) {
-            val user = xMatch.groupValues[3]
-            val tweetId = xMatch.groupValues[4]
+            val user = xMatch.groupValues[1]
+            val tweetId = xMatch.groupValues[2]
             url = "https://x.com/$user/status/$tweetId"
         }
 
@@ -270,7 +270,7 @@ class MainActivity : AppCompatActivity() {
                 YoutubeDL.getInstance().init(this)
                 FFmpeg.getInstance().init(this)
                 isEngineReady = true
-                updateStatus("Sẵn sàng! Nếu tải bài 18+ trên X, hãy bấm Đăng nhập X trước.")
+                updateStatus("Sẵn sàng! Dán link YouTube, TikTok, FB, IG, X, Reddit, Pinterest...")
             } catch (e: Exception) {
                 updateStatus("Lỗi khởi tạo: ${e.message}")
             }
@@ -341,17 +341,26 @@ class MainActivity : AppCompatActivity() {
             addOption("-o", "${tempDir.absolutePath}/%(title).60s.%(ext)s")
         }
 
-        YoutubeDL.getInstance().execute(request) { progress, _, _ ->
-            if (progress >= 0) {
-                updateStatus("Đang tải video: ${progress.toInt()}%")
+        var downloadedFile: File? = null
+        try {
+            YoutubeDL.getInstance().execute(request) { progress, _, _ ->
+                if (progress >= 0) {
+                    updateStatus("Đang tải video: ${progress.toInt()}%")
+                }
             }
+            downloadedFile = tempDir.listFiles()?.firstOrNull()
+        } catch (e: Exception) {
+            updateStatus("yt-dlp bị chặn, đang thử lấy link qua API trung gian...")
+            downloadedFile = tryDownloadXViaFallback(url, tempDir)
+            if (downloadedFile == null) throw e
         }
 
-        val downloadedFile = tempDir.listFiles()?.firstOrNull()
+        val finalFile = downloadedFile
+            ?: tryDownloadXViaFallback(url, tempDir)
             ?: throw IllegalStateException("Không tìm thấy file video sau khi tải.")
 
-        saveToPublicDownloads(downloadedFile, "video/mp4")
-        downloadedFile.delete()
+        saveToPublicDownloads(finalFile, "video/mp4")
+        finalFile.delete()
         updateStatus("Đã lưu video vào thư mục Downloads/MediaDownloader!")
     }
 
@@ -410,14 +419,23 @@ class MainActivity : AppCompatActivity() {
             mkdirs()
         }
 
-        val request = YoutubeDLRequest(url).apply {
-            applyCommonOptions(this)
-            addOption("-f", "best[ext=mp4]/best")
-            addOption("-o", "${tempDir.absolutePath}/source.%(ext)s")
+        var sourceVideo: File? = null
+        try {
+            val request = YoutubeDLRequest(url).apply {
+                applyCommonOptions(this)
+                addOption("-f", "best[ext=mp4]/best")
+                addOption("-o", "${tempDir.absolutePath}/source.%(ext)s")
+            }
+            YoutubeDL.getInstance().execute(request)
+            sourceVideo = tempDir.listFiles()?.firstOrNull()
+        } catch (e: Exception) {
+            updateStatus("yt-dlp bị chặn, đang thử lấy nguồn qua API trung gian...")
+            sourceVideo = tryDownloadXViaFallback(url, tempDir)
+            if (sourceVideo == null) throw e
         }
-        YoutubeDL.getInstance().execute(request)
 
-        val sourceVideo = tempDir.listFiles()?.firstOrNull()
+        val inputVideo = sourceVideo
+            ?: tryDownloadXViaFallback(url, tempDir)
             ?: throw IllegalStateException("Không lấy được nguồn video để tạo GIF.")
 
         val outputGif = File(tempDir, "converted_${System.currentTimeMillis()}.gif")
@@ -430,7 +448,7 @@ class MainActivity : AppCompatActivity() {
         val pb = ProcessBuilder(
             ffmpegBin.absolutePath,
             "-y",
-            "-i", sourceVideo.absolutePath,
+            "-i", inputVideo.absolutePath,
             "-vf", "fps=15,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
             outputGif.absolutePath
         )
@@ -448,6 +466,84 @@ class MainActivity : AppCompatActivity() {
         saveToPublicPictures(outputGif, "image/gif", outputGif.name)
         tempDir.deleteRecursively()
         updateStatus("Đã tạo và lưu ${outputGif.name} vào Pictures/MediaDownloader!")
+    }
+
+    private fun tryDownloadXViaFallback(url: String, tempDir: File): File? {
+        val match = Regex("https?://(?:www\\.|mobile\\.)?(?:x|twitter)\\.com/([^/]+)/status/(\\d+)").find(url)
+            ?: return null
+        val user = match.groupValues[1]
+        val tweetId = match.groupValues[2]
+
+        val videoUrl = fetchXVideoUrlFromVx(user, tweetId)
+            ?: fetchXVideoUrlFromFx(user, tweetId)
+            ?: return null
+
+        updateStatus("Đã tìm thấy link gốc, đang tải video...")
+        val req = Request.Builder()
+            .url(videoUrl)
+            .header("User-Agent", "Mozilla/5.0")
+            .build()
+
+        val outFile = File(tempDir, "x_${tweetId}.mp4")
+        httpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) return null
+            val body = res.body ?: return null
+            body.byteStream().use { input ->
+                FileOutputStream(outFile).use { output -> input.copyTo(output) }
+            }
+        }
+        return if (outFile.exists() && outFile.length() > 0L) outFile else null
+    }
+
+    private fun fetchXVideoUrlFromVx(user: String, tweetId: String): String? {
+        return try {
+            val req = Request.Builder()
+                .url("https://api.vxtwitter.com/$user/status/$tweetId")
+                .header("User-Agent", "MediaDownloader/1.0")
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return null
+                val json = JSONObject(res.body?.string().orEmpty())
+                val mediaList = json.optJSONArray("media_extended") ?: return null
+                for (i in 0 until mediaList.length()) {
+                    val item = mediaList.optJSONObject(i) ?: continue
+                    val type = item.optString("type")
+                    if (type == "video" || type == "gif") {
+                        val directUrl = item.optString("url")
+                        if (directUrl.startsWith("http")) return directUrl
+                    }
+                }
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchXVideoUrlFromFx(user: String, tweetId: String): String? {
+        return try {
+            val req = Request.Builder()
+                .url("https://api.fxtwitter.com/$user/status/$tweetId")
+                .header("User-Agent", "MediaDownloader/1.0")
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return null
+                val json = JSONObject(res.body?.string().orEmpty())
+                val media = json.optJSONObject("tweet")?.optJSONObject("media") ?: return null
+                val videos = media.optJSONArray("videos") ?: media.optJSONArray("all") ?: return null
+                for (i in 0 until videos.length()) {
+                    val item = videos.optJSONObject(i) ?: continue
+                    val type = item.optString("type")
+                    if (type == "video" || type == "gif" || type.isEmpty()) {
+                        val directUrl = item.optString("url")
+                        if (directUrl.startsWith("http") && directUrl.contains(".mp4")) return directUrl
+                    }
+                }
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun fetchBytes(targetUrl: String): ByteArray? {
